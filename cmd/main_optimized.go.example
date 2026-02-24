@@ -1,0 +1,101 @@
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	_ "net/http/pprof"
+	"sync"
+
+	"github.com/gorilla/mux"
+)
+
+// SumRequest represents the request body for sum operation
+type SumRequest struct {
+	Numbers []float64 `json:"numbers"`
+}
+
+// SumResponse represents the response body
+type SumResponse struct {
+	Result float64 `json:"result"`
+}
+
+// Version 2: Optimized implementation with sync.Pool
+var (
+	requestPool = sync.Pool{
+		New: func() interface{} {
+			return &SumRequest{}
+		},
+	}
+	
+	responsePool = sync.Pool{
+		New: func() interface{} {
+			return &SumResponse{}
+		},
+	}
+)
+
+// Optimized sum handler with object pooling
+func sumHandlerOptimized(w http.ResponseWriter, r *http.Request) {
+	// Get request object from pool
+	req := requestPool.Get().(*SumRequest)
+	defer func() {
+		req.Numbers = nil // Clear slice
+		requestPool.Put(req)
+	}()
+	
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(req); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	defer r.Body.Close()
+
+	// Optimized sum calculation with loop unrolling for large arrays
+	var sum float64
+	numbers := req.Numbers
+	length := len(numbers)
+	
+	// Process in chunks of 4 for better CPU cache utilization
+	i := 0
+	for ; i+3 < length; i += 4 {
+		sum += numbers[i] + numbers[i+1] + numbers[i+2] + numbers[i+3]
+	}
+	
+	// Handle remaining elements
+	for ; i < length; i++ {
+		sum += numbers[i]
+	}
+
+	// Get response object from pool
+	response := responsePool.Get().(*SumResponse)
+	response.Result = sum
+	defer responsePool.Put(response)
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(response)
+}
+
+// Health check endpoint
+func healthHandler(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("OK"))
+}
+
+func main() {
+	r := mux.NewRouter()
+	
+	// API endpoints
+	r.HandleFunc("/sum", sumHandlerOptimized).Methods("POST")
+	r.HandleFunc("/health", healthHandler).Methods("GET")
+	
+	// pprof endpoints - register with mux
+	r.PathPrefix("/debug/pprof/").Handler(http.DefaultServeMux)
+	
+	log.Println("Starting OPTIMIZED server on :8080")
+	log.Println("pprof available at http://localhost:8080/debug/pprof/")
+	
+	if err := http.ListenAndServe(":8080", r); err != nil {
+		log.Fatal(err)
+	}
+}
